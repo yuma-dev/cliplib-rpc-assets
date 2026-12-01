@@ -173,11 +173,16 @@ async function build(only, dry = false) {
   const index = existsSync(indexPath) ? JSON.parse(readFileSync(indexPath, "utf8")) : { games: {} };
   const credits = existsSync(creditsPath) ? JSON.parse(readFileSync(creditsPath, "utf8")) : {};
   let failures = 0;
+  // a source that refuses us (poewiki answers the github runners 403, cloudflare) keeps last build's
+  // image instead of dropping it from the pack. only something with nothing to fall back on fails
+  let kept = 0;
 
   const out = dry ? join(ROOT, "build", ".check") : ROOT;
   for (const r of recipes) {
     const dir = join(out, r.game);
-    rmSync(dir, { recursive: true, force: true });
+    if (dry) rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    const before = index.games[r.game]?.items ?? {};
     const items = {};
     for (const item of r.items) {
       const file = `${r.game}/${item.key}.webp`;
@@ -189,9 +194,22 @@ async function build(only, dry = false) {
         credits[file] = { source: src.page, image: src.url, game: r.name };
         console.log(`ok   ${file}`);
       } catch (e) {
+        if (!dry && before[item.key] && existsSync(join(ROOT, file))) {
+          kept++;
+          items[item.key] = { label: item.label, file, aliases: item.aliases ?? [] };
+          console.log(`KEPT ${file}: ${e.message}`);
+          continue;
+        }
         failures++;
         delete credits[file];
         console.log(`FAIL ${file}: ${e.message}`);
+      }
+    }
+    // images whose recipe item is gone
+    for (const f of readdirSync(dir)) {
+      if (f.endsWith(".webp") && !Object.values(items).some((i) => i.file === `${r.game}/${f}`)) {
+        rmSync(join(dir, f));
+        delete credits[`${r.game}/${f}`];
       }
     }
     index.games[r.game] = {
@@ -213,6 +231,7 @@ all good, see build/.check/`);
   writeFileSync(indexPath, JSON.stringify(index, null, 2) + "\n");
   writeFileSync(creditsPath, JSON.stringify(Object.fromEntries(Object.entries(credits).sort()), null, 2) + "\n");
   writePreview(index);
+  if (kept) console.log(`\n${kept} kept from the last build, their source didn't answer (see KEPT above)`);
   console.log(failures ? `\n${failures} failed` : "\nall good");
   if (failures) process.exitCode = 1;
 }
